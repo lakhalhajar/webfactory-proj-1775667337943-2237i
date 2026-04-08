@@ -1,0 +1,122 @@
+[server.js]
+```javascript
+const express = require('express');
+const { Pool } = require('pg');
+const app = express();
+app.use(express.json());
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+app.get('/api/projects/:id/tasks', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const result = await pool.query(
+      'SELECT status, COUNT(*) as count FROM tasks WHERE project_id = $1 GROUP BY status',
+      [id]
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tasks', async (req, res) => {
+  const { project_id, title, status, priority, position } = req.body;
+  try {
+    const result = await pool.query(
+      'INSERT INTO tasks (project_id, title, status, priority, position) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+      [project_id, title, status, priority, position]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+```
+
+[frontend.js]
+```javascript
+// Add this as a React component for the PizzaPalate dashboard integration
+const Dashboard = ({ projectId }) => {
+  const [stats, setStats] = React.useState([]);
+
+  React.useEffect(() => {
+    fetch(`/api/projects/${projectId}/tasks`)
+      .then(res => res.json())
+      .then(data => setStats(data));
+  }, [projectId]);
+
+  return (
+    <div className="p-8 bg-stone-50 rounded-2xl">
+      <h3 className="text-xl font-bold mb-6">Project Progress</h3>
+      <div className="grid grid-cols-5 gap-4">
+        {['backlog', 'todo', 'in_progress', 'review', 'done'].map(status => {
+          const stat = stats.find(s => s.status === status) || { count: 0 };
+          return (
+            <div key={status} className="bg-white p-4 rounded-xl shadow-sm border border-stone-100">
+              <div className="text-sm text-stone-500 uppercase tracking-wider">{status}</div>
+              <div className="text-3xl font-bold text-orange-600">{stat.count}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+```
+
+[schema.sql]
+```sql
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    full_name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE clients (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL
+);
+
+CREATE TYPE project_status AS ENUM ('planning', 'active', 'on_hold', 'completed', 'archived');
+CREATE TABLE projects (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    client_id UUID REFERENCES clients(id) ON DELETE SET NULL,
+    name VARCHAR(150) NOT NULL,
+    status project_status DEFAULT 'planning',
+    color_code VARCHAR(7) DEFAULT '#3B82F6',
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TYPE task_status AS ENUM ('backlog', 'todo', 'in_progress', 'review', 'done');
+CREATE TYPE task_priority AS ENUM ('low', 'medium', 'high', 'urgent');
+
+CREATE TABLE tasks (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    status task_status DEFAULT 'todo',
+    priority task_priority DEFAULT 'medium',
+    position INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE OR REPLACE FUNCTION update_modified_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+CREATE TRIGGER update_tasks_modtime BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE PROCEDURE update_modified_column();
+```
